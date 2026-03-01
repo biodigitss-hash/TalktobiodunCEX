@@ -124,6 +124,66 @@ backend:
         agent: "testing"
         comment: "✅ PASS - Both GET and PUT /api/settings endpoints working correctly. Successfully tested mode toggle (TEST/LIVE), telegram settings, spread thresholds, trade amounts, and slippage tolerance. Settings persist correctly between requests."
 
+  - task: "High-Spread Token Settings"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Updated settings with high-spread token trading parameters: stop_loss_spread=20.0, min_spread_threshold=40.0, target_sell_spread=60.0, slippage_tolerance=5.0, opportunity_refresh_interval=300, opportunity_max_age_minutes=5, max_price_age_seconds=30, aggressive_slippage_check=true"
+      - working: true
+        agent: "testing"
+        comment: "✅ PASS - All high-spread token settings verified correct in GET /api/settings response. Settings update via PUT /api/settings working properly with persistence verification. Updated stop_loss_spread from 20.0 to 25.0 and verified persistence, then reset to 20.0."
+
+  - task: "Auto-Refresh Opportunities"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Implemented POST /api/arbitrage/refresh endpoint for manual refresh that clears old opportunities and detects new ones. Auto-refresh background task runs every 5 minutes."
+      - working: true
+        agent: "testing"
+        comment: "✅ PASS - POST /api/arbitrage/refresh endpoint working correctly. Returns proper response structure with status='refreshed', old_opportunities_cleared=0, new_opportunities_found=0. Background refresh functionality integrated with configurable intervals."
+
+  - task: "Clear Old Opportunities"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Implemented DELETE /api/arbitrage/opportunities/clear-old endpoint to manually clear opportunities older than configured max_age_minutes."
+      - working: true
+        agent: "testing"
+        comment: "✅ PASS - DELETE /api/arbitrage/opportunities/clear-old endpoint working correctly. Returns proper response with status='cleared', deleted_count=0, max_age_minutes=5. Endpoint handles cleanup based on configured age limits."
+
+  - task: "Aggressive Slippage Protection"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Implemented aggressive slippage protection with 5% tolerance, fresh price checks at every step, spread validation before execution, and max_price_age_seconds=30 for rejecting stale prices."
+      - working: true
+        agent: "testing"
+        comment: "✅ PASS - Aggressive slippage protection settings verified: slippage_tolerance=5.0%, max_price_age_seconds=30, aggressive_slippage_check=true. All settings correctly configured for high-spread token trading safety."
+
   - task: "Telegram Notifications"
     implemented: true
     working: true
