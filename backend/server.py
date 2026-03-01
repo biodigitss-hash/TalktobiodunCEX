@@ -1221,36 +1221,6 @@ async def refresh_opportunities():
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
-@api_router.delete("/arbitrage/opportunities/clear-old")
-async def clear_old_opportunities():
-    """
-    Manually clear all old opportunities (older than configured max age).
-    """
-    settings = await db.settings.find_one({})
-    max_age_minutes = settings.get('opportunity_max_age_minutes', 5) if settings else 5
-    
-    cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
-    cutoff_str = cutoff_time.isoformat()
-    
-    result = await db.arbitrage_opportunities.delete_many({
-        "status": {"$in": ["detected", "manual"]},
-        "detected_at": {"$lt": cutoff_str}
-    })
-    
-    # Broadcast update
-    await manager.broadcast({
-        "type": "opportunities_cleaned",
-        "count": result.deleted_count,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    })
-    
-    return {
-        "status": "cleared",
-        "deleted_count": result.deleted_count,
-        "max_age_minutes": max_age_minutes,
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-
 # ============== EXECUTE ARBITRAGE ==============
 @api_router.post("/arbitrage/execute")
 async def execute_arbitrage(request: ExecuteArbitrageRequest, authenticated: bool = Depends(verify_api_key)):
