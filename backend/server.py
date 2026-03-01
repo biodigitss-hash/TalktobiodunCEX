@@ -434,16 +434,22 @@ class BotSettings(BaseModel):
     is_live_mode: bool = False  # False = Test mode, True = Live mode
     telegram_chat_id: str = ""
     telegram_enabled: bool = False
-    min_spread_threshold: float = 0.5  # Minimum spread % to trigger opportunity
+    min_spread_threshold: float = 40.0  # Minimum spread % to trigger opportunity (high-spread tokens: 60-90%)
     max_trade_amount: float = 1000.0
-    slippage_tolerance: float = 0.5  # Percentage
-    # Fail-safe configuration (FIXED: Realistic values)
-    target_sell_spread: float = 2.0  # Target spread % to trigger sell (REALISTIC: was 85%)
+    slippage_tolerance: float = 5.0  # Aggressive slippage tolerance for high-spread tokens (5%)
+    # Fail-safe configuration for HIGH-SPREAD tokens (60-90% typical)
+    target_sell_spread: float = 60.0  # Target spread % to trigger sell (tokens typically 60-90%)
     spread_check_interval: int = 10  # Seconds between spread checks
-    max_wait_time: int = 600  # Max time to wait for target spread (10 minutes - was 3600)
-    # Stop-loss protection
-    stop_loss_spread: float = -2.0  # Abort if spread drops below this (negative = loss)
+    max_wait_time: int = 1800  # Max time to wait for target spread (30 minutes)
+    # Stop-loss protection - UPDATED: Abort if spread drops below 20%
+    stop_loss_spread: float = 20.0  # Abort if spread drops below 20% (was -2%)
     min_bnb_for_gas: float = 0.05  # Minimum BNB required for gas fees
+    # Auto-refresh settings
+    opportunity_refresh_interval: int = 300  # Auto-refresh opportunities every 5 minutes (300 seconds)
+    opportunity_max_age_minutes: int = 5  # Clear opportunities older than 5 minutes
+    # Aggressive timing protection
+    max_price_age_seconds: int = 30  # Reject prices older than 30 seconds
+    aggressive_slippage_check: bool = True  # Check slippage at every step
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 class SettingsUpdate(BaseModel):
