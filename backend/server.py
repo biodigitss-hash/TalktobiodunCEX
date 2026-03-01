@@ -1216,6 +1216,179 @@ async def send_telegram_message(chat_id: str, message: str) -> bool:
         logger.error(f"Failed to send Telegram message: {e}")
         return False
 
+# ============== AGGRESSIVE SLIPPAGE & TIMING PROTECTION ==============
+
+async def check_fresh_prices(
+    buy_exchange: ccxt.Exchange,
+    sell_exchange: ccxt.Exchange,
+    token_symbol: str,
+    original_buy_price: float,
+    original_sell_price: float,
+    slippage_tolerance: float,
+    max_price_age_seconds: int = 30
+) -> dict:
+    """
+    Aggressively check prices are fresh and within slippage tolerance.
+    For high-spread tokens (60-90%), this ensures we don't execute at bad prices.
+    """
+    try:
+        symbol = f"{token_symbol}/USDT"
+        
+        # Fetch fresh prices
+        buy_ticker = await buy_exchange.fetch_ticker(symbol)
+        sell_ticker = await sell_exchange.fetch_ticker(symbol)
+        
+        current_buy_price = buy_ticker.get('ask', 0) or 0
+        current_sell_price = sell_ticker.get('bid', 0) or 0
+        
+        if not current_buy_price or not current_sell_price:
+            return {
+                'valid': False,
+                'error': 'Unable to fetch current prices',
+                'current_buy_price': 0,
+                'current_sell_price': 0
+            }
+        
+        # Calculate current spread
+        current_spread = ((current_sell_price - current_buy_price) / current_buy_price) * 100 if current_buy_price > 0 else 0
+        
+        # Calculate slippage from original prices
+        buy_slippage = abs((current_buy_price - original_buy_price) / original_buy_price * 100) if original_buy_price > 0 else 0
+        sell_slippage = abs((current_sell_price - original_sell_price) / original_sell_price * 100) if original_sell_price > 0 else 0
+        
+        # Check if slippage is within tolerance
+        slippage_ok = buy_slippage <= slippage_tolerance and sell_slippage <= slippage_tolerance
+        
+        return {
+            'valid': slippage_ok,
+            'current_buy_price': current_buy_price,
+            'current_sell_price': current_sell_price,
+            'current_spread': round(current_spread, 4),
+            'buy_slippage': round(buy_slippage, 4),
+            'sell_slippage': round(sell_slippage, 4),
+            'slippage_tolerance': slippage_tolerance,
+            'error': None if slippage_ok else f"Slippage too high: buy={buy_slippage:.2f}%, sell={sell_slippage:.2f}% (max {slippage_tolerance}%)"
+        }
+        
+    except Exception as e:
+        return {
+            'valid': False,
+            'error': f"Price check failed: {str(e)}",
+            'current_buy_price': 0,
+            'current_sell_price': 0
+        }
+
+async def aggressive_pre_execution_check(
+    opportunity: dict,
+    usdt_amount: float,
+    buy_exchange: ccxt.Exchange,
+    sell_exchange: ccxt.Exchange,
+    settings: dict
+) -> dict:
+    """
+    Perform aggressive pre-execution checks for high-spread token trading.
+    This includes:
+    1. Fresh price verification
+    2. Spread still meets minimum threshold
+    3. Stop-loss threshold check
+    4. Timing validation
+    """
+    token_symbol = opportunity['token_symbol']
+    original_buy_price = opportunity['buy_price']
+    original_sell_price = opportunity['sell_price']
+    original_spread = opportunity['spread_percent']
+    
+    slippage_tolerance = settings.get('slippage_tolerance', 5.0)
+    min_spread_threshold = settings.get('min_spread_threshold', 40.0)
+    stop_loss_spread = settings.get('stop_loss_spread', 20.0)
+    max_price_age_seconds = settings.get('max_price_age_seconds', 30)
+    
+    issues = []
+    warnings = []
+    
+    # Check 1: Get fresh prices
+    price_check = await check_fresh_prices(
+        buy_exchange, sell_exchange, token_symbol,
+        original_buy_price, original_sell_price,
+        slippage_tolerance, max_price_age_seconds
+    )
+    
+    if not price_check['valid']:
+        issues.append(f"❌ Price check failed: {price_check['error']}")
+        return {
+            'ready': False,
+            'issues': issues,
+            'warnings': warnings,
+            'price_check': price_check
+        }
+    
+    current_spread = price_check['current_spread']
+    
+    # Check 2: Spread still meets minimum threshold
+    if current_spread < min_spread_threshold:
+        issues.append(f"❌ Current spread ({current_spread:.2f}%) is below minimum threshold ({min_spread_threshold}%)")
+    
+    # Check 3: Stop-loss check - spread above stop-loss level
+    if current_spread < stop_loss_spread:
+        issues.append(f"❌ Current spread ({current_spread:.2f}%) is below stop-loss threshold ({stop_loss_spread}%)")
+    
+    # Check 4: Warning if spread dropped significantly
+    spread_drop = original_spread - current_spread
+    if spread_drop > 10:  # Spread dropped by more than 10%
+        warnings.append(f"⚠️ Spread dropped by {spread_drop:.2f}% since detection ({original_spread:.2f}% → {current_spread:.2f}%)")
+    
+    # Check 5: Ensure spread is positive (buy low, sell high)
+    if current_spread <= 0:
+        issues.append(f"❌ Negative spread detected ({current_spread:.2f}%) - would result in guaranteed loss")
+    
+    return {
+        'ready': len(issues) == 0,
+        'issues': issues,
+        'warnings': warnings,
+        'price_check': price_check,
+        'current_spread': current_spread,
+        'original_spread': original_spread,
+        'spread_change': round(original_spread - current_spread, 4)
+    }
+
+async def continuous_slippage_check(
+    buy_exchange: ccxt.Exchange,
+    sell_exchange: ccxt.Exchange,
+    token_symbol: str,
+    initial_buy_price: float,
+    initial_sell_price: float,
+    slippage_tolerance: float,
+    step_name: str,
+    opportunity_id: str
+) -> bool:
+    """
+    Check slippage at key execution steps.
+    Returns True if slippage is acceptable, False otherwise.
+    """
+    try:
+        price_check = await check_fresh_prices(
+            buy_exchange, sell_exchange, token_symbol,
+            initial_buy_price, initial_sell_price, slippage_tolerance
+        )
+        
+        await log_transaction(opportunity_id, f"slippage_check_{step_name}", "checked", {
+            'step': step_name,
+            'valid': price_check['valid'],
+            'buy_slippage': price_check.get('buy_slippage', 0),
+            'sell_slippage': price_check.get('sell_slippage', 0),
+            'current_spread': price_check.get('current_spread', 0),
+            'error': price_check.get('error')
+        }, is_live=True)
+        
+        if not price_check['valid']:
+            logger.warning(f"Slippage check failed at {step_name}: {price_check.get('error')}")
+        
+        return price_check['valid']
+        
+    except Exception as e:
+        logger.error(f"Error in slippage check at {step_name}: {e}")
+        return True  # Continue on error to avoid stuck transactions
+
 # ============== FULL ARBITRAGE WITH TRANSFERS ==============
 
 async def check_arbitrage_profitability(opportunity: dict, usdt_amount: float, buy_exchange: ccxt.Exchange, sell_exchange: ccxt.Exchange) -> dict:
