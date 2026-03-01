@@ -1980,9 +1980,11 @@ async def execute_full_arbitrage_with_transfers(
     
     # Get settings for fail-safe configuration
     settings = await db.settings.find_one({})
-    target_spread = settings.get('target_sell_spread', 85.0) if settings else 85.0
+    target_spread = settings.get('target_sell_spread', 60.0) if settings else 60.0  # For high-spread tokens
     spread_check_interval = settings.get('spread_check_interval', 10) if settings else 10
-    max_wait_time = settings.get('max_wait_time', 3600) if settings else 3600  # 1 hour default
+    max_wait_time = settings.get('max_wait_time', 1800) if settings else 1800  # 30 minutes default
+    stop_loss_spread = settings.get('stop_loss_spread', 20.0) if settings else 20.0  # Stop-loss at 20%
+    aggressive_slippage_check = settings.get('aggressive_slippage_check', True) if settings else True
     
     # Get wallet config
     wallet = await db.wallet.find_one({})
