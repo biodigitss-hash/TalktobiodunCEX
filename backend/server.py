@@ -643,7 +643,7 @@ async def get_exchange_instance(exchange_name: str) -> Optional[ccxt.Exchange]:
             try:
                 await instance.load_markets()
                 break
-            except Exception as e:
+            except Exception:
                 if attempt == max_retries - 1:
                     raise
                 await asyncio.sleep(1 * (attempt + 1))
