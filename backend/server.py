@@ -1094,6 +1094,133 @@ async def delete_opportunity(opportunity_id: str):
         raise HTTPException(status_code=404, detail="Opportunity not found")
     return {"status": "deleted"}
 
+@api_router.post("/arbitrage/refresh")
+async def refresh_opportunities():
+    """
+    Manually refresh arbitrage opportunities.
+    Clears old opportunities and detects new ones.
+    """
+    settings = await db.settings.find_one({})
+    max_age_minutes = settings.get('opportunity_max_age_minutes', 5) if settings else 5
+    
+    # Step 1: Clear old opportunities
+    cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+    cutoff_str = cutoff_time.isoformat()
+    
+    deleted = await db.arbitrage_opportunities.delete_many({
+        "status": {"$in": ["detected", "manual"]},
+        "detected_at": {"$lt": cutoff_str}
+    })
+    
+    # Step 2: Detect new opportunities
+    tokens = await db.tokens.find({"is_active": True}, {"_id": 0}).to_list(100)
+    exchanges = await db.exchanges.find({"is_active": True}, {"_id": 0}).to_list(100)
+    min_spread = settings.get('min_spread_threshold', 40.0) if settings else 40.0
+    
+    new_opportunities = []
+    
+    for token in tokens:
+        symbol = f"{token['symbol']}/USDT"
+        prices = []
+        
+        for exchange_doc in exchanges:
+            try:
+                instance = await get_exchange_instance(exchange_doc['name'])
+                if instance:
+                    symbols_to_try = [symbol, symbol.upper(), symbol.lower()]
+                    for sym in symbols_to_try:
+                        if sym in instance.symbols:
+                            ticker = await instance.fetch_ticker(sym)
+                            if ticker.get('bid') and ticker.get('ask'):
+                                prices.append({
+                                    "exchange": exchange_doc['name'],
+                                    "bid": ticker['bid'],
+                                    "ask": ticker['ask'],
+                                })
+                            break
+            except Exception as e:
+                logger.warning(f"Refresh: Error fetching {symbol} from {exchange_doc['name']}: {e}")
+        
+        if len(prices) >= 2:
+            lowest_ask = min(prices, key=lambda x: x['ask'])
+            highest_bid = max(prices, key=lambda x: x['bid'])
+            
+            if lowest_ask['exchange'] != highest_bid['exchange']:
+                spread = highest_bid['bid'] - lowest_ask['ask']
+                spread_percent = (spread / lowest_ask['ask']) * 100
+                
+                if spread_percent >= min_spread:
+                    confidence = min(95, 50 + spread_percent * 0.5)
+                    recommended_amount = min(1000, max(100, spread_percent * 10))
+                    
+                    opportunity = ArbitrageOpportunity(
+                        token_id=token['id'],
+                        token_symbol=token['symbol'],
+                        buy_exchange=lowest_ask['exchange'],
+                        sell_exchange=highest_bid['exchange'],
+                        buy_price=lowest_ask['ask'],
+                        sell_price=highest_bid['bid'],
+                        spread_percent=round(spread_percent, 4),
+                        confidence=round(confidence, 2),
+                        recommended_usdt_amount=round(recommended_amount, 2)
+                    )
+                    new_opportunities.append(opportunity.model_dump())
+    
+    if new_opportunities:
+        await db.arbitrage_opportunities.insert_many(new_opportunities)
+        
+        # Notify via Telegram for high-spread opportunities
+        if settings and settings.get('telegram_enabled') and settings.get('telegram_chat_id'):
+            for opp in new_opportunities:
+                if opp['spread_percent'] >= 60:
+                    await telegram_notifier.notify_opportunity(settings['telegram_chat_id'], opp)
+    
+    # Broadcast update
+    await manager.broadcast({
+        "type": "opportunities_refreshed",
+        "deleted_count": deleted.deleted_count,
+        "new_count": len(new_opportunities),
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    })
+    
+    return {
+        "status": "refreshed",
+        "old_opportunities_cleared": deleted.deleted_count,
+        "new_opportunities_found": len(new_opportunities),
+        "opportunities": new_opportunities,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+
+@api_router.delete("/arbitrage/opportunities/clear-old")
+async def clear_old_opportunities():
+    """
+    Manually clear all old opportunities (older than configured max age).
+    """
+    settings = await db.settings.find_one({})
+    max_age_minutes = settings.get('opportunity_max_age_minutes', 5) if settings else 5
+    
+    cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+    cutoff_str = cutoff_time.isoformat()
+    
+    result = await db.arbitrage_opportunities.delete_many({
+        "status": {"$in": ["detected", "manual"]},
+        "detected_at": {"$lt": cutoff_str}
+    })
+    
+    # Broadcast update
+    await manager.broadcast({
+        "type": "opportunities_cleaned",
+        "count": result.deleted_count,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    })
+    
+    return {
+        "status": "cleared",
+        "deleted_count": result.deleted_count,
+        "max_age_minutes": max_age_minutes,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+
 # ============== EXECUTE ARBITRAGE ==============
 @api_router.post("/arbitrage/execute")
 async def execute_arbitrage(request: ExecuteArbitrageRequest, authenticated: bool = Depends(verify_api_key)):
