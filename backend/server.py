@@ -1241,7 +1241,9 @@ async def execute_arbitrage(request: ExecuteArbitrageRequest, authenticated: boo
     is_live = settings.get('is_live_mode', False) if settings else False
     telegram_enabled = settings.get('telegram_enabled', False) if settings else False
     telegram_chat_id = settings.get('telegram_chat_id', '') if settings else ''
-    slippage_tolerance = settings.get('slippage_tolerance', 0.5) if settings else 0.5
+    slippage_tolerance = settings.get('slippage_tolerance', 5.0) if settings else 5.0
+    aggressive_slippage_check = settings.get('aggressive_slippage_check', True) if settings else True
+    stop_loss_spread = settings.get('stop_loss_spread', 20.0) if settings else 20.0
     
     # SAFETY CHECK: Require confirmation for live trading
     if is_live and not request.confirmed:
@@ -1259,6 +1261,48 @@ async def execute_arbitrage(request: ExecuteArbitrageRequest, authenticated: boo
     logger.info(f"✅ Pre-execution checks passed. Wallet: {readiness['wallet_address']}")
     if readiness.get('balance_check'):
         logger.info(f"   BNB: {readiness['balance_check']['bnb_balance']:.4f}, USDT: {readiness['balance_check']['usdt_balance']:.2f}")
+    
+    # ============== AGGRESSIVE SLIPPAGE/TIMING CHECK (For Live Mode) ==============
+    if is_live and aggressive_slippage_check:
+        buy_exchange = await get_exchange_instance(opportunity['buy_exchange'])
+        sell_exchange = await get_exchange_instance(opportunity['sell_exchange'])
+        
+        if buy_exchange and sell_exchange:
+            aggressive_check = await aggressive_pre_execution_check(
+                opportunity, request.usdt_amount,
+                buy_exchange, sell_exchange, settings
+            )
+            
+            # Log the aggressive check result
+            await log_transaction(opportunity['id'], "aggressive_pre_check", "completed", {
+                'ready': aggressive_check['ready'],
+                'current_spread': aggressive_check.get('current_spread', 0),
+                'original_spread': aggressive_check.get('original_spread', 0),
+                'spread_change': aggressive_check.get('spread_change', 0),
+                'issues': aggressive_check.get('issues', []),
+                'warnings': aggressive_check.get('warnings', [])
+            }, is_live=True)
+            
+            if not aggressive_check['ready']:
+                error_msg = "Aggressive pre-execution checks failed:\n" + "\n".join(aggressive_check['issues'])
+                if aggressive_check.get('warnings'):
+                    error_msg += "\n\nWarnings:\n" + "\n".join(aggressive_check['warnings'])
+                raise HTTPException(status_code=400, detail=error_msg)
+            
+            # Check if current spread is still above stop-loss
+            current_spread = aggressive_check.get('current_spread', 0)
+            if current_spread < stop_loss_spread:
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Current spread ({current_spread:.2f}%) is below stop-loss threshold ({stop_loss_spread}%). Trade aborted to prevent loss."
+                )
+            
+            # Log warnings if any
+            if aggressive_check.get('warnings'):
+                for warning in aggressive_check['warnings']:
+                    logger.warning(f"⚠️ {warning}")
+            
+            logger.info(f"✅ Aggressive pre-check passed. Current spread: {current_spread:.2f}%")
     
     # Update status to executing
     await db.arbitrage_opportunities.update_one(
