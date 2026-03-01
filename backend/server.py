@@ -2465,9 +2465,135 @@ async def startup_event():
         await db_instance.connect()
         db_type = "MongoDB" if IS_MONGODB else "MySQL"
         logger.info(f"Application started successfully with {db_type}")
+        
+        # Start background tasks
+        asyncio.create_task(auto_refresh_opportunities_task())
+        asyncio.create_task(cleanup_old_opportunities_task())
+        logger.info("Background tasks started: auto-refresh and cleanup")
     except Exception as e:
         logger.error(f"Startup error: {e}")
         raise
+
+# ============== BACKGROUND TASKS ==============
+async def auto_refresh_opportunities_task():
+    """Background task to auto-refresh arbitrage opportunities every 5 minutes"""
+    while True:
+        try:
+            settings = await db.settings.find_one({})
+            refresh_interval = settings.get('opportunity_refresh_interval', 300) if settings else 300
+            
+            await asyncio.sleep(refresh_interval)
+            
+            # Detect new opportunities
+            logger.info("🔄 Auto-refreshing arbitrage opportunities...")
+            
+            # Call the detect function internally
+            tokens = await db.tokens.find({"is_active": True}, {"_id": 0}).to_list(100)
+            exchanges = await db.exchanges.find({"is_active": True}, {"_id": 0}).to_list(100)
+            min_spread = settings.get('min_spread_threshold', 40.0) if settings else 40.0
+            
+            new_opportunities = []
+            for token in tokens:
+                symbol = f"{token['symbol']}/USDT"
+                prices = []
+                
+                for exchange_doc in exchanges:
+                    try:
+                        instance = await get_exchange_instance(exchange_doc['name'])
+                        if instance:
+                            symbols_to_try = [symbol, symbol.upper(), symbol.lower()]
+                            for sym in symbols_to_try:
+                                if sym in instance.symbols:
+                                    ticker = await instance.fetch_ticker(sym)
+                                    if ticker.get('bid') and ticker.get('ask'):
+                                        prices.append({
+                                            "exchange": exchange_doc['name'],
+                                            "bid": ticker['bid'],
+                                            "ask": ticker['ask'],
+                                            "timestamp": datetime.now(timezone.utc).isoformat()
+                                        })
+                                    break
+                    except Exception as e:
+                        logger.warning(f"Auto-refresh: Error fetching {symbol} from {exchange_doc['name']}: {e}")
+                
+                if len(prices) >= 2:
+                    lowest_ask = min(prices, key=lambda x: x['ask'])
+                    highest_bid = max(prices, key=lambda x: x['bid'])
+                    
+                    if lowest_ask['exchange'] != highest_bid['exchange']:
+                        spread = highest_bid['bid'] - lowest_ask['ask']
+                        spread_percent = (spread / lowest_ask['ask']) * 100
+                        
+                        if spread_percent >= min_spread:
+                            confidence = min(95, 50 + spread_percent * 0.5)
+                            recommended_amount = min(1000, max(100, spread_percent * 10))
+                            
+                            opportunity = ArbitrageOpportunity(
+                                token_id=token['id'],
+                                token_symbol=token['symbol'],
+                                buy_exchange=lowest_ask['exchange'],
+                                sell_exchange=highest_bid['exchange'],
+                                buy_price=lowest_ask['ask'],
+                                sell_price=highest_bid['bid'],
+                                spread_percent=round(spread_percent, 4),
+                                confidence=round(confidence, 2),
+                                recommended_usdt_amount=round(recommended_amount, 2)
+                            )
+                            new_opportunities.append(opportunity.model_dump())
+            
+            if new_opportunities:
+                await db.arbitrage_opportunities.insert_many(new_opportunities)
+                logger.info(f"✅ Auto-refresh: Found {len(new_opportunities)} new opportunities")
+                
+                # Broadcast to WebSocket clients
+                await manager.broadcast({
+                    "type": "opportunities_refreshed",
+                    "count": len(new_opportunities),
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                })
+                
+                # Send Telegram notification for high-spread opportunities
+                if settings and settings.get('telegram_enabled') and settings.get('telegram_chat_id'):
+                    for opp in new_opportunities:
+                        if opp['spread_percent'] >= 60:  # Only notify for 60%+ spreads
+                            await telegram_notifier.notify_opportunity(settings['telegram_chat_id'], opp)
+            else:
+                logger.info("🔄 Auto-refresh: No new opportunities found")
+                
+        except Exception as e:
+            logger.error(f"Auto-refresh error: {e}")
+            await asyncio.sleep(60)  # Wait 1 minute on error
+
+async def cleanup_old_opportunities_task():
+    """Background task to clean up old opportunities every minute"""
+    while True:
+        try:
+            await asyncio.sleep(60)  # Check every minute
+            
+            settings = await db.settings.find_one({})
+            max_age_minutes = settings.get('opportunity_max_age_minutes', 5) if settings else 5
+            
+            cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
+            cutoff_str = cutoff_time.isoformat()
+            
+            # Delete old detected/manual opportunities (not executing/completed/failed)
+            result = await db.arbitrage_opportunities.delete_many({
+                "status": {"$in": ["detected", "manual"]},
+                "detected_at": {"$lt": cutoff_str}
+            })
+            
+            if result.deleted_count > 0:
+                logger.info(f"🗑️ Cleaned up {result.deleted_count} old opportunities (older than {max_age_minutes} min)")
+                
+                # Broadcast cleanup to WebSocket clients
+                await manager.broadcast({
+                    "type": "opportunities_cleaned",
+                    "count": result.deleted_count,
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                })
+                
+        except Exception as e:
+            logger.error(f"Cleanup task error: {e}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
