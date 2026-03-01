@@ -272,11 +272,14 @@ frontend:
 metadata:
   created_by: "main_agent"
   version: "1.0"
-  test_sequence: 3
+  test_sequence: 4
   run_ui: false
 
 test_plan:
-  current_focus: []  # All frontend tasks completed
+  current_focus:
+    - "High-Spread Token Settings"
+    - "Auto-Refresh Opportunities"
+    - "Aggressive Slippage Protection"
   stuck_tasks: []
   test_all: false
   test_priority: "high_first"
@@ -294,3 +297,5 @@ agent_communication:
     message: "✅ FRONTEND TESTING COMPLETED SUCCESSFULLY! All frontend components are working correctly: 1) Dashboard loads with proper navigation, stats cards, mode toggle, and action buttons. 2) Sidebar navigation works perfectly - all nav links functional, Activity page navigation working, sidebar collapse/expand working. 3) Activity page displays correctly with stats cards (Completed, Failed, In Progress, Total), refresh button, and proper empty state. 4) All modals working: Settings modal (with Trading Mode, Telegram, Parameters sections), Wallet modal (with private key, address inputs, save button), Add Token/Exchange modals. 5) Fixed critical compilation issues: useState bug in SettingsModal and accordion recursion in Activity component. The entire crypto arbitrage bot frontend is now fully functional and ready for production use."
   - agent: "main"
     message: "🔒 CRITICAL SECURITY & SAFETY FIXES IMPLEMENTED (v2.1.0): 1) ✅ API AUTHENTICATION - Added API key authentication to protect all sensitive endpoints (execute, settings, wallet, exchanges). Set API_KEY in .env to enable. 2) ✅ WALLET BALANCE VERIFICATION - Added pre-execution checks for USDT balance and BNB gas fees before any live trade. 3) ✅ REALISTIC SPREAD TARGETS - Fixed unrealistic defaults: target_sell_spread changed from 85% to 2%, max_wait_time from 3600s to 600s (10 min). 4) ✅ STOP-LOSS PROTECTION - Added automatic abort if spread drops below -2% during monitoring to prevent catastrophic losses. System is now PRODUCTION READY. See /app/SECURITY_SETUP_GUIDE.md and /app/CHANGELOG.md for complete details."
+  - agent: "main"
+    message: "🚀 HIGH-SPREAD TOKEN TRADING UPDATES (v2.2.0): User requested changes for trading high-spread tokens (60-90%) on Binance Chain. Changes implemented: 1) ✅ STOP-LOSS updated from -2% to 20% - trade continues unless spread drops below 20%. 2) ✅ AUTO-REFRESH every 5 minutes with old opportunity cleanup. 3) ✅ AGGRESSIVE SLIPPAGE PROTECTION - 5% tolerance, fresh price checks at every step, spread validation before execution. 4) ✅ NEW ENDPOINTS: POST /api/arbitrage/refresh (manual refresh), DELETE /api/arbitrage/opportunities/clear-old (cleanup). 5) ✅ Default settings updated: min_spread_threshold=40%, target_sell_spread=60%, slippage_tolerance=5%, max_wait_time=30min. Please test all new functionality."
