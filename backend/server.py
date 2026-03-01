@@ -464,6 +464,10 @@ class SettingsUpdate(BaseModel):
     max_wait_time: Optional[int] = None
     stop_loss_spread: Optional[float] = None
     min_bnb_for_gas: Optional[float] = None
+    opportunity_refresh_interval: Optional[int] = None
+    opportunity_max_age_minutes: Optional[int] = None
+    max_price_age_seconds: Optional[int] = None
+    aggressive_slippage_check: Optional[bool] = None
 
 # Fail-safe arbitrage state tracking
 class FailSafeArbitrageState(BaseModel):
